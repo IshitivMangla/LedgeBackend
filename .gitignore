@@ -1,0 +1,21 @@
+# Compiled build & test outputs
+target/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Local H2 data & uploaded documents
+data/
+*.db
+*.mv.db
+*.trace.db
+*.log
+
+# IDE / OS
+.vscode/
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
