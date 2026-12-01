@@ -107,5 +107,11 @@ class FoundationSecurityIntegrationTest {
                         .header("Authorization", "Bearer " + tokenA)
                         .header("X-Company-Id", companyAId))
                 .andExpect(status().isOk());
+
+        // 6. Public liveness endpoints require no authentication
+        mockMvc.perform(get("/heath"))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/health"))
+                .andExpect(status().isOk());
     }
 }
