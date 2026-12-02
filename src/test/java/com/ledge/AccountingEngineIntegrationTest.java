@@ -253,5 +253,24 @@ class AccountingEngineIntegrationTest {
         assertThat(bs.get("balanced").asBoolean()).isTrue();
         assertThat(new BigDecimal(bs.get("totalAssets").asText())).isEqualByComparingTo("125000.0000");
         assertThat(new BigDecimal(bs.get("totalLiabilitiesAndCapital").asText())).isEqualByComparingTo("125000.0000");
+
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put(
+                        "/api/v1/accounting/ledgers/" + rentLedgerId)
+                        .header("Authorization", "Bearer " + token)
+                        .header("X-Company-Id", companyId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"name":"Office Rent","openingBalance":42.1234,"openingType":"CR"}
+                                """))
+                .andExpect(status().isOk());
+
+        MvcResult statementRes = mockMvc.perform(get("/api/v1/accounting/reports/ledgers/" + rentLedgerId + "/statement")
+                        .header("Authorization", "Bearer " + token)
+                        .header("X-Company-Id", companyId))
+                .andExpect(status().isOk()).andReturn();
+        JsonNode statement = objectMapper.readTree(statementRes.getResponse().getContentAsString());
+        assertThat(statement.get("entries").size()).isEqualTo(2);
+        assertThat(statement.get("closingBalance").decimalValue()).isEqualByComparingTo("42.1234");
+        assertThat(statement.get("closingType").asText()).isEqualTo("CR");
     }
 }

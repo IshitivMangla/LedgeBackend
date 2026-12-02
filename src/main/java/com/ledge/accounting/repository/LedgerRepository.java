@@ -11,16 +11,16 @@ import java.util.List;
 import java.util.Optional;
 
 public interface LedgerRepository extends JpaRepository<Ledger, Long> {
+    @org.springframework.data.jpa.repository.EntityGraph(attributePaths = "accountGroup")
     List<Ledger> findByCompanyIdAndActiveTrueOrderByNameAsc(Long companyId);
     @Query("""
             SELECT l FROM Ledger l
             JOIN FETCH l.accountGroup g
             WHERE l.companyId = :companyId
               AND l.active = true
-              AND (:search IS NULL
-                   OR LOWER(l.name) LIKE LOWER(CONCAT('%', :search, '%'))
-                   OR LOWER(l.code) LIKE LOWER(CONCAT('%', :search, '%'))
-                   OR LOWER(l.alias) LIKE LOWER(CONCAT('%', :search, '%')))
+              AND (LOCATE(LOWER(:search), LOWER(l.name)) > 0
+                   OR LOCATE(LOWER(:search), LOWER(l.code)) > 0
+                   OR LOCATE(LOWER(:search), LOWER(l.alias)) > 0)
             ORDER BY l.name ASC
             """)
     List<Ledger> searchActiveByCompany(@Param("companyId") Long companyId, @Param("search") String search);

@@ -73,8 +73,10 @@ public class ChartOfAccountsService {
 
     @Transactional(readOnly = true)
     public List<Ledger> listLedgers(Long companyId, String search) {
-        String normalizedSearch = search == null || search.isBlank() ? null : search.trim();
-        return ledgerRepository.searchActiveByCompany(companyId, normalizedSearch);
+        if (search == null || search.isBlank()) {
+            return ledgerRepository.findByCompanyIdAndActiveTrueOrderByNameAsc(companyId);
+        }
+        return ledgerRepository.searchActiveByCompany(companyId, search.trim());
     }
 
     @Transactional
@@ -130,18 +132,18 @@ public class ChartOfAccountsService {
         ledger.setDescription(description);
         ledger.setCreditLimit(creditLimit != null ? MoneyUtils.scale(creditLimit) : null);
         ledger.setCreditDays(creditDays);
-        boolean openingBalanceChanged = (openingBalance != null
-                && ledger.getOpeningBalance().compareTo(MoneyUtils.scale(openingBalance)) != 0)
-                || (openingType != null && ledger.getOpeningType() != openingType);
-        if (openingBalanceChanged && voucherLineRepository.existsByCompanyIdAndLedgerId(companyId, ledgerId)) {
-            throw new BusinessException(HttpStatus.CONFLICT, "OPENING_BALANCE_LOCKED",
-                    "Opening balance cannot be changed after transactions have been recorded.");
+        var previousOpening = java.util.Map.of(
+                "openingBalance", ledger.getOpeningBalance(), "openingType", ledger.getOpeningType()
+        );
+        if (openingBalance != null && openingBalance.signum() < 0
+                && openingBalance.compareTo(ledger.getOpeningBalance()) != 0) {
+            throw new BusinessException("Enter a non-negative opening balance and select debit or credit.");
         }
         if (openingBalance != null) ledger.setOpeningBalance(MoneyUtils.scale(openingBalance));
         if (openingType != null) ledger.setOpeningType(openingType);
         ledger = ledgerRepository.save(ledger);
         auditService.log(companyId, "ACCOUNTING", "Ledger", ledgerId, "UPDATE",
-                "Updated ledger " + ledger.getName(), null, ledger);
+                "Updated ledger " + ledger.getName(), previousOpening, ledger);
         return ledger;
     }
 
