@@ -69,12 +69,23 @@ public class PartyController {
     @PreAuthorize("hasAuthority('SALES_WRITE')")
     public Customer createCustomer(@Valid @RequestBody CustomerRequest req) {
         Long cid = TenantContextHolder.requireCompanyContext().companyId();
-        return partyService.createCustomer(cid, new PartyService.CustomerCommand(
+        return partyService.createCustomer(cid, toCustomerCommand(req));
+    }
+
+    @PutMapping("/customers/{id}")
+    @PreAuthorize("hasAuthority('SALES_WRITE')")
+    public Customer updateCustomer(@PathVariable Long id, @Valid @RequestBody CustomerRequest req) {
+        Long cid = TenantContextHolder.requireCompanyContext().companyId();
+        return partyService.updateCustomer(cid, id, toCustomerCommand(req));
+    }
+
+    private PartyService.CustomerCommand toCustomerCommand(CustomerRequest req) {
+        return new PartyService.CustomerCommand(
                 req.code(), req.name(), req.businessName(), req.contactPerson(),
                 req.mobile(), req.email(), req.billingAddress(), req.shippingAddress(),
                 req.stateName(), req.stateCode(), req.gstin(), req.pan(),
                 req.category(), req.creditLimit(), req.creditDays(), req.openingBalance()
-        ));
+        );
     }
 
     @GetMapping("/customers/outstanding")
@@ -94,12 +105,23 @@ public class PartyController {
     @PreAuthorize("hasAuthority('PURCHASE_WRITE')")
     public Supplier createSupplier(@Valid @RequestBody SupplierRequest req) {
         Long cid = TenantContextHolder.requireCompanyContext().companyId();
-        return partyService.createSupplier(cid, new PartyService.SupplierCommand(
+        return partyService.createSupplier(cid, toSupplierCommand(req));
+    }
+
+    @PutMapping("/suppliers/{id}")
+    @PreAuthorize("hasAuthority('PURCHASE_WRITE')")
+    public Supplier updateSupplier(@PathVariable Long id, @Valid @RequestBody SupplierRequest req) {
+        Long cid = TenantContextHolder.requireCompanyContext().companyId();
+        return partyService.updateSupplier(cid, id, toSupplierCommand(req));
+    }
+
+    private PartyService.SupplierCommand toSupplierCommand(SupplierRequest req) {
+        return new PartyService.SupplierCommand(
                 req.code(), req.name(), req.contactPerson(), req.mobile(), req.email(),
                 req.billingAddress(), req.stateName(), req.stateCode(), req.gstin(), req.pan(),
                 req.msmeRegistered(), req.msmeUdyamNo(), req.category(),
                 req.creditDays(), req.openingBalance()
-        ));
+        );
     }
 
     @GetMapping("/suppliers/outstanding")

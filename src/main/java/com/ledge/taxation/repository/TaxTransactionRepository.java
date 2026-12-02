@@ -13,4 +13,5 @@ public interface TaxTransactionRepository extends JpaRepository<TaxTransaction, 
     List<TaxTransaction> findByCompanyIdAndFinancialYearIdOrderByTransactionDateDescIdDesc(
             Long companyId, Long financialYearId
     );
+    List<TaxTransaction> findByCompanyIdAndVoucherId(Long companyId, Long voucherId);
 }

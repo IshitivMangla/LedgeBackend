@@ -10,6 +10,7 @@ import java.util.List;
 public interface StockMovementRepository extends JpaRepository<StockMovement, Long> {
     List<StockMovement> findByCompanyIdAndProductIdOrderByMovementDateDescIdDesc(Long companyId, Long productId);
     List<StockMovement> findTop100ByCompanyIdOrderByMovementDateDescIdDesc(Long companyId);
+    List<StockMovement> findByCompanyIdAndSourceModuleAndSourceId(Long companyId, String sourceModule, String sourceId);
 
     @Query("""
             SELECT COALESCE(SUM(CASE WHEN m.direction = 'IN' THEN m.quantity ELSE -m.quantity END), 0)

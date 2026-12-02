@@ -140,6 +140,79 @@ public class SalesInvoiceService {
      */
     @Transactional
     public SalesInvoice createAndPost(CreateSalesInvoiceCommand cmd) {
+        SalesInvoice invoice = new SalesInvoice();
+        invoice.setInvoiceNumber("TEMP-" + System.nanoTime());
+        return saveAndPost(invoice, cmd, false);
+    }
+
+    @Transactional
+    public SalesInvoice updateAndRepost(Long invoiceId, CreateSalesInvoiceCommand cmd) {
+        SalesInvoice existing = getById(cmd.companyId(), invoiceId);
+        if (existing.getStatus() == SalesInvoice.Status.CANCELLED) {
+            throw new BusinessException("Cancelled invoice cannot be edited");
+        }
+        if (existing.getStatus() == SalesInvoice.Status.PARTIALLY_PAID || existing.getStatus() == SalesInvoice.Status.PAID
+                || existing.getPaidAmount().compareTo(BigDecimal.ZERO) > 0) {
+            throw new BusinessException("Cannot edit an invoice that already has payments recorded");
+        }
+        reversePriorPosting(existing, "Amended sales invoice " + existing.getInvoiceNumber());
+        existing.getItems().clear();
+        invoiceRepository.saveAndFlush(existing);
+        return saveAndPost(existing, cmd, true);
+    }
+
+    @Transactional
+    public SalesInvoice cancelInvoice(Long companyId, Long invoiceId) {
+        SalesInvoice existing = getById(companyId, invoiceId);
+        if (existing.getStatus() == SalesInvoice.Status.CANCELLED) {
+            throw new BusinessException("Invoice is already cancelled");
+        }
+        if (existing.getPaidAmount().compareTo(BigDecimal.ZERO) > 0) {
+            throw new BusinessException("Cannot cancel an invoice with recorded receipts");
+        }
+        reversePriorPosting(existing, "Cancelled sales invoice " + existing.getInvoiceNumber());
+        existing.setStatus(SalesInvoice.Status.CANCELLED);
+        existing = invoiceRepository.save(existing);
+        auditService.log(companyId, "SALES", "SalesInvoice", existing.getId(), "CANCEL",
+                "Cancelled invoice #" + existing.getInvoiceNumber(), null, null);
+        return existing;
+    }
+
+    private void reversePriorPosting(SalesInvoice existing, String reason) {
+        if (existing.getVoucherId() == null) {
+            return;
+        }
+        Voucher reversal = postingService.reverseVoucher(
+                existing.getCompanyId(), existing.getVoucherId(), existing.getInvoiceDate(), reason
+        );
+        inventoryService.reverseStockMovements(
+                existing.getCompanyId(), existing.getBranchId(), existing.getFinancialYearId(),
+                "SALES_INVOICE", String.valueOf(existing.getId()), existing.getInvoiceDate(), reason
+        );
+        for (TaxTransaction origTx : taxTransactionRepository.findByCompanyIdAndVoucherId(
+                existing.getCompanyId(), existing.getVoucherId())) {
+            TaxTransaction contra = new TaxTransaction();
+            contra.setCompanyId(origTx.getCompanyId());
+            contra.setFinancialYearId(origTx.getFinancialYearId());
+            contra.setVoucherId(reversal.getId());
+            contra.setDirection(origTx.getDirection());
+            contra.setPartyGstin(origTx.getPartyGstin());
+            contra.setPlaceOfSupplyStateCode(origTx.getPlaceOfSupplyStateCode());
+            contra.setSupplyType(origTx.getSupplyType());
+            contra.setReverseCharge(origTx.isReverseCharge());
+            contra.setItcEligible(origTx.isItcEligible());
+            contra.setTransactionDate(existing.getInvoiceDate());
+            contra.setDocumentNumber(existing.getInvoiceNumber() + "-REV");
+            contra.setTaxableValue(origTx.getTaxableValue().negate());
+            contra.setCgstAmount(origTx.getCgstAmount().negate());
+            contra.setSgstAmount(origTx.getSgstAmount().negate());
+            contra.setIgstAmount(origTx.getIgstAmount().negate());
+            contra.setCessAmount(origTx.getCessAmount().negate());
+            taxTransactionRepository.save(contra);
+        }
+    }
+
+    private SalesInvoice saveAndPost(SalesInvoice invoice, CreateSalesInvoiceCommand cmd, boolean isEdit) {
         if (cmd.items() == null || cmd.items().isEmpty()) {
             throw new BusinessException("Sales invoice must contain at least one item");
         }
@@ -173,7 +246,6 @@ public class SalesInvoiceService {
                 docType == SalesInvoice.DocumentType.BILL_OF_SUPPLY
         );
 
-        SalesInvoice invoice = new SalesInvoice();
         invoice.setCompanyId(cmd.companyId());
         invoice.setBranchId(branch.getId());
         invoice.setFinancialYearId(fy.getId());
@@ -197,11 +269,9 @@ public class SalesInvoiceService {
         BigDecimal igstTotal = MoneyUtils.ZERO;
         BigDecimal cessTotal = MoneyUtils.ZERO;
 
-        List<Product> itemProducts = new ArrayList<>();
         for (ItemCommand ic : cmd.items()) {
             Product product = productRepository.findByIdAndCompanyId(ic.productId(), cmd.companyId())
                     .orElseThrow(() -> new BusinessException("Product not found: " + ic.productId()));
-            itemProducts.add(product);
 
             BigDecimal rate = ic.unitPrice() != null ? ic.unitPrice() : product.getSellingPrice();
             BigDecimal disc = MoneyUtils.scale(ic.discountAmount());
@@ -259,7 +329,6 @@ public class SalesInvoiceService {
         invoice.setCessAmount(cessTotal);
         invoice.setRoundOff(roundOff);
         invoice.setGrandTotal(roundedTotal);
-        invoice.setInvoiceNumber("TEMP-" + System.nanoTime());
 
         boolean postsAccounting = docType == SalesInvoice.DocumentType.TAX_INVOICE
                 || docType == SalesInvoice.DocumentType.BILL_OF_SUPPLY;
@@ -272,7 +341,6 @@ public class SalesInvoiceService {
             Ledger inventoryLedger = requireLedger(cmd.companyId(), "INVENTORY");
             Ledger cogsLedger = requireLedger(cmd.companyId(), "COGS");
 
-            // Deduct inventory and compute total COGS
             BigDecimal totalCogs = MoneyUtils.ZERO;
             for (SalesInvoiceItem item : invoice.getItems()) {
                 BigDecimal cogs = inventoryService.recordStockOut(
@@ -283,7 +351,6 @@ public class SalesInvoiceService {
                 totalCogs = totalCogs.add(cogs);
             }
 
-            // Build accounting voucher lines
             lines.add(new AccountingPostingService.LineCommand(
                     customer.getLedgerId(), roundedTotal, BigDecimal.ZERO, null,
                     "Sales to " + customer.getName(),
@@ -342,16 +409,23 @@ public class SalesInvoiceService {
                 ));
             }
 
+            String idempKey = isEdit
+                    ? "SALES_INV_" + invoice.getId() + "_EDIT_" + System.nanoTime()
+                    : "SALES_INV_" + invoice.getId();
             Voucher voucher = postingService.createOrPostVoucher(new AccountingPostingService.PostVoucherCommand(
                     cmd.companyId(), branch.getId(), fy.getId(), "SALES", null,
                     cmd.invoiceDate(), null, null,
-                    "Sales Invoice to " + customer.getName(), true,
+                    (isEdit ? "Amended Sales Invoice to " : "Sales Invoice to ") + customer.getName(), true,
                     "SALES_INVOICE", String.valueOf(invoice.getId()),
-                    "SALES_INV_" + invoice.getId(), lines
+                    idempKey, lines
             ));
 
             invoice.setVoucherId(voucher.getId());
-            invoice.setInvoiceNumber(voucher.getVoucherNumber());
+            if (!isEdit || invoice.getInvoiceNumber().startsWith("TEMP-")
+                    || invoice.getInvoiceNumber().startsWith("PRO-")
+                    || invoice.getInvoiceNumber().startsWith("QUO-")) {
+                invoice.setInvoiceNumber(voucher.getVoucherNumber());
+            }
             invoice = invoiceRepository.save(invoice);
 
             TaxTransaction taxTx = new TaxTransaction();
@@ -373,12 +447,16 @@ public class SalesInvoiceService {
             taxTx.setCessAmount(cessTotal);
             taxTransactionRepository.save(taxTx);
         } else {
-            invoice.setInvoiceNumber(docType.name().substring(0, 3) + "-" + invoice.getId());
+            invoice.setVoucherId(null);
+            if (!isEdit || invoice.getInvoiceNumber().startsWith("TEMP-")) {
+                invoice.setInvoiceNumber(docType.name().substring(0, 3) + "-" + invoice.getId());
+            }
             invoice = invoiceRepository.save(invoice);
         }
 
-        auditService.log(cmd.companyId(), "SALES", "SalesInvoice", invoice.getId(), "CREATE",
-                "Created " + docType + " #" + invoice.getInvoiceNumber() + " total " + invoice.getGrandTotal(),
+        auditService.log(cmd.companyId(), "SALES", "SalesInvoice", invoice.getId(),
+                isEdit ? "UPDATE" : "CREATE",
+                (isEdit ? "Updated " : "Created ") + docType + " #" + invoice.getInvoiceNumber() + " total " + invoice.getGrandTotal(),
                 null, null);
         return invoice;
     }

@@ -85,9 +85,9 @@ public class OperationsController {
 
     @GetMapping("/exports/trial-balance.xlsx")
     @PreAuthorize("hasAuthority('REPORTS_VIEW')")
-    public ResponseEntity<byte[]> exportTrialBalance() {
+    public ResponseEntity<byte[]> exportTrialBalance(@RequestParam(required = false) LocalDate asOfDate) {
         TenantContext ctx = TenantContextHolder.requireCompanyContext();
-        byte[] bytes = service.exportTrialBalanceExcel(ctx.companyId(), ctx.financialYearId());
+        byte[] bytes = service.exportTrialBalanceExcel(ctx.companyId(), ctx.financialYearId(), asOfDate);
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=trial-balance.xlsx")
                 .contentType(MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))

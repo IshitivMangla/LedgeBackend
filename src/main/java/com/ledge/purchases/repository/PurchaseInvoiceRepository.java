@@ -12,4 +12,7 @@ public interface PurchaseInvoiceRepository extends JpaRepository<PurchaseInvoice
     boolean existsByCompanyIdAndSupplierIdAndSupplierInvoiceNoIgnoreCase(
             Long companyId, Long supplierId, String supplierInvoiceNo
     );
+    boolean existsByCompanyIdAndSupplierIdAndSupplierInvoiceNoIgnoreCaseAndIdNot(
+            Long companyId, Long supplierId, String supplierInvoiceNo, Long id
+    );
 }

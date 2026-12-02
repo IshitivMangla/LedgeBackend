@@ -61,7 +61,11 @@ public class PartyService {
 
     public record PartyOutstandingView(
             Long partyId, String code, String name, String gstin,
-            Long ledgerId, BigDecimal balance, String drCr
+            Long ledgerId, BigDecimal balance, String drCr,
+            String stateName, String stateCode, String mobile, String email,
+            String billingAddress, String shippingAddress, String businessName,
+            String contactPerson, String pan, BigDecimal creditLimit, Integer creditDays,
+            boolean msmeRegistered
     ) {}
 
     @Transactional(readOnly = true)
@@ -177,6 +181,83 @@ public class PartyService {
         return supplier;
     }
 
+    @Transactional
+    public Customer updateCustomer(Long companyId, Long customerId, CustomerCommand cmd) {
+        Customer customer = customerRepository.findByIdAndCompanyId(customerId, companyId)
+                .orElseThrow(() -> new BusinessException(HttpStatus.NOT_FOUND, "CUSTOMER_NOT_FOUND", "Customer not found"));
+        validateTaxIds(cmd.gstin(), cmd.pan());
+
+        customer.setName(cmd.name().trim());
+        customer.setBusinessName(cmd.businessName());
+        customer.setContactPerson(cmd.contactPerson());
+        customer.setMobile(cmd.mobile());
+        customer.setEmail(cmd.email());
+        customer.setBillingAddress(cmd.billingAddress());
+        customer.setShippingAddress(cmd.shippingAddress());
+        customer.setStateName(cmd.stateName().trim());
+        customer.setStateCode(cmd.stateCode().trim());
+        customer.setGstin(cmd.gstin() != null && !cmd.gstin().isBlank() ? cmd.gstin().trim().toUpperCase() : null);
+        customer.setPan(cmd.pan() != null && !cmd.pan().isBlank() ? cmd.pan().trim().toUpperCase() : null);
+        customer.setCategory(cmd.category());
+        customer.setCreditLimit(cmd.creditLimit() != null ? MoneyUtils.scale(cmd.creditLimit()) : null);
+        customer.setCreditDays(cmd.creditDays() != null ? cmd.creditDays() : customer.getCreditDays());
+        customer = customerRepository.save(customer);
+
+        if (customer.getLedgerId() != null) {
+            coaService.updateLedger(
+                    companyId,
+                    customer.getLedgerId(),
+                    customer.getName() + " (Customer)",
+                    customer.getCode(),
+                    "Sundry Debtor ledger for " + customer.getName(),
+                    customer.getCreditLimit(),
+                    customer.getCreditDays()
+            );
+        }
+
+        auditService.log(companyId, "PARTY", "Customer", customer.getId(), "UPDATE",
+                "Updated customer " + customer.getName(), null, customer);
+        return customer;
+    }
+
+    @Transactional
+    public Supplier updateSupplier(Long companyId, Long supplierId, SupplierCommand cmd) {
+        Supplier supplier = supplierRepository.findByIdAndCompanyId(supplierId, companyId)
+                .orElseThrow(() -> new BusinessException(HttpStatus.NOT_FOUND, "SUPPLIER_NOT_FOUND", "Supplier not found"));
+        validateTaxIds(cmd.gstin(), cmd.pan());
+
+        supplier.setName(cmd.name().trim());
+        supplier.setContactPerson(cmd.contactPerson());
+        supplier.setMobile(cmd.mobile());
+        supplier.setEmail(cmd.email());
+        supplier.setBillingAddress(cmd.billingAddress());
+        supplier.setStateName(cmd.stateName().trim());
+        supplier.setStateCode(cmd.stateCode().trim());
+        supplier.setGstin(cmd.gstin() != null && !cmd.gstin().isBlank() ? cmd.gstin().trim().toUpperCase() : null);
+        supplier.setPan(cmd.pan() != null && !cmd.pan().isBlank() ? cmd.pan().trim().toUpperCase() : null);
+        supplier.setMsmeRegistered(cmd.msmeRegistered());
+        supplier.setMsmeUdyamNo(cmd.msmeUdyamNo());
+        supplier.setCategory(cmd.category());
+        supplier.setCreditDays(cmd.creditDays() != null ? cmd.creditDays() : supplier.getCreditDays());
+        supplier = supplierRepository.save(supplier);
+
+        if (supplier.getLedgerId() != null) {
+            coaService.updateLedger(
+                    companyId,
+                    supplier.getLedgerId(),
+                    supplier.getName() + " (Supplier)",
+                    supplier.getCode(),
+                    "Sundry Creditor ledger for " + supplier.getName(),
+                    null,
+                    supplier.getCreditDays()
+            );
+        }
+
+        auditService.log(companyId, "PARTY", "Supplier", supplier.getId(), "UPDATE",
+                "Updated supplier " + supplier.getName(), null, supplier);
+        return supplier;
+    }
+
     @Transactional(readOnly = true)
     public List<PartyOutstandingView> getCustomerOutstanding(Long companyId, Long fyId) {
         return customerRepository.findByCompanyIdAndActiveTrueOrderByNameAsc(companyId).stream()
@@ -184,7 +265,11 @@ public class PartyService {
                     var stmt = financialReportService.getLedgerStatement(companyId, fyId, c.getLedgerId(), null, null);
                     return new PartyOutstandingView(
                             c.getId(), c.getCode(), c.getName(), c.getGstin(),
-                            c.getLedgerId(), stmt.closingBalance(), stmt.closingType()
+                            c.getLedgerId(), stmt.closingBalance(), stmt.closingType(),
+                            c.getStateName(), c.getStateCode(), c.getMobile(), c.getEmail(),
+                            c.getBillingAddress(), c.getShippingAddress(), c.getBusinessName(),
+                            c.getContactPerson(), c.getPan(), c.getCreditLimit(), c.getCreditDays(),
+                            false
                     );
                 })
                 .toList();
@@ -197,7 +282,11 @@ public class PartyService {
                     var stmt = financialReportService.getLedgerStatement(companyId, fyId, s.getLedgerId(), null, null);
                     return new PartyOutstandingView(
                             s.getId(), s.getCode(), s.getName(), s.getGstin(),
-                            s.getLedgerId(), stmt.closingBalance(), stmt.closingType()
+                            s.getLedgerId(), stmt.closingBalance(), stmt.closingType(),
+                            s.getStateName(), s.getStateCode(), s.getMobile(), s.getEmail(),
+                            s.getBillingAddress(), null, null,
+                            s.getContactPerson(), s.getPan(), null, s.getCreditDays(),
+                            s.isMsmeRegistered()
                     );
                 })
                 .toList();

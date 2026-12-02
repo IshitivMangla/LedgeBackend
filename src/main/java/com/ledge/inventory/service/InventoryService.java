@@ -94,7 +94,11 @@ public class InventoryService {
             BigDecimal reorderLevel,
             boolean lowStock,
             Product.ValuationMethod valuationMethod,
-            BigDecimal totalValue
+            BigDecimal totalValue,
+            Long unitId,
+            BigDecimal gstRate,
+            BigDecimal purchasePrice,
+            BigDecimal sellingPrice
     ) {}
 
     @Transactional(readOnly = true)
@@ -210,6 +214,87 @@ public class InventoryService {
         auditService.log(companyId, "INVENTORY", "Product", p.getId(), "CREATE",
                 "Created product " + p.getName() + " (" + sku + ")", null, p);
         return p;
+    }
+
+    @Transactional
+    public Product updateProduct(Long companyId, Long productId, CreateProductCommand cmd) {
+        Product p = productRepository.findByIdAndCompanyId(productId, companyId)
+                .orElseThrow(() -> new BusinessException(HttpStatus.NOT_FOUND, "PRODUCT_NOT_FOUND", "Product not found"));
+        Unit unit = unitRepository.findByIdAndCompanyId(cmd.unitId(), companyId)
+                .orElseThrow(() -> new BusinessException("Unit not found in company"));
+
+        p.setProductGroupId(cmd.productGroupId());
+        p.setUnit(unit);
+        p.setBarcode(cmd.barcode());
+        p.setName(cmd.name().trim());
+        p.setDescription(cmd.description());
+        p.setHsnSac(cmd.hsnSac());
+        p.setGstRate(cmd.gstRate() != null ? cmd.gstRate() : p.getGstRate());
+        p.setCessRate(cmd.cessRate() != null ? cmd.cessRate() : p.getCessRate());
+        if (cmd.taxability() != null) p.setTaxability(cmd.taxability());
+        p.setPurchasePrice(MoneyUtils.scale(cmd.purchasePrice()));
+        p.setSellingPrice(MoneyUtils.scale(cmd.sellingPrice()));
+        p.setMrp(MoneyUtils.scale(cmd.mrp()));
+        p.setReorderLevel(cmd.reorderLevel() != null ? cmd.reorderLevel() : p.getReorderLevel());
+        if (cmd.valuationMethod() != null) p.setValuationMethod(cmd.valuationMethod());
+        p.setAllowNegativeStock(cmd.allowNegativeStock());
+        p.setTrackBatches(cmd.trackBatches());
+        p = productRepository.save(p);
+
+        auditService.log(companyId, "INVENTORY", "Product", p.getId(), "UPDATE",
+                "Updated product " + p.getName() + " (" + p.getSku() + ")", null, p);
+        return p;
+    }
+
+    @Transactional
+    public void reverseStockMovements(
+            Long companyId, Long branchId, Long fyId,
+            String sourceModule, String sourceId, LocalDate reversalDate, String narration
+    ) {
+        List<StockMovement> orig = stockMovementRepository
+                .findByCompanyIdAndSourceModuleAndSourceId(companyId, sourceModule, sourceId);
+        List<StockMovement> prevRev = stockMovementRepository
+                .findByCompanyIdAndSourceModuleAndSourceId(companyId, sourceModule + "_REV", sourceId);
+
+        java.util.Map<String, BigDecimal> netQtyByProdWh = new java.util.LinkedHashMap<>();
+        java.util.Map<String, BigDecimal> netCostByProdWh = new java.util.LinkedHashMap<>();
+        for (StockMovement mv : orig) {
+            String key = mv.getProductId() + ":" + mv.getWarehouseId();
+            BigDecimal sign = mv.getDirection() == StockMovement.Direction.OUT ? BigDecimal.ONE : BigDecimal.ONE.negate();
+            netQtyByProdWh.merge(key, mv.getQuantity().multiply(sign), BigDecimal::add);
+            netCostByProdWh.merge(key, mv.getTotalCost().multiply(sign), BigDecimal::add);
+        }
+        for (StockMovement mv : prevRev) {
+            String key = mv.getProductId() + ":" + mv.getWarehouseId();
+            BigDecimal sign = mv.getDirection() == StockMovement.Direction.OUT ? BigDecimal.ONE : BigDecimal.ONE.negate();
+            netQtyByProdWh.merge(key, mv.getQuantity().multiply(sign), BigDecimal::add);
+            netCostByProdWh.merge(key, mv.getTotalCost().multiply(sign), BigDecimal::add);
+        }
+
+        for (var entry : netQtyByProdWh.entrySet()) {
+            BigDecimal netOutQty = entry.getValue();
+            if (netOutQty.compareTo(BigDecimal.ZERO) == 0) {
+                continue;
+            }
+            String[] parts = entry.getKey().split(":");
+            Long productId = Long.valueOf(parts[0]);
+            Long warehouseId = Long.valueOf(parts[1]);
+            if (netOutQty.compareTo(BigDecimal.ZERO) > 0) {
+                BigDecimal netCost = netCostByProdWh.getOrDefault(entry.getKey(), BigDecimal.ZERO).max(BigDecimal.ZERO);
+                BigDecimal unitCost = netCost.divide(netOutQty, MoneyUtils.SCALE, RoundingMode.HALF_UP);
+                recordStockIn(
+                        companyId, branchId, fyId, productId, warehouseId,
+                        reversalDate, netOutQty, unitCost,
+                        "REV-" + sourceId, null, sourceModule + "_REV", sourceId, narration
+                );
+            } else {
+                recordStockOut(
+                        companyId, branchId, fyId, productId, warehouseId,
+                        reversalDate, netOutQty.abs(), null,
+                        sourceModule + "_REV", sourceId, narration
+                );
+            }
+        }
     }
 
     @Transactional
@@ -398,7 +483,11 @@ public class InventoryService {
                     p.getReorderLevel(),
                     low,
                     p.getValuationMethod(),
-                    totalVal
+                    totalVal,
+                    p.getUnit().getId(),
+                    p.getGstRate(),
+                    p.getPurchasePrice(),
+                    p.getSellingPrice()
             );
         }).toList();
     }

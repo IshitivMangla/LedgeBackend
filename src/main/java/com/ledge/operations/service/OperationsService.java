@@ -434,8 +434,8 @@ public class OperationsService {
     }
 
     @Transactional(readOnly = true)
-    public byte[] exportTrialBalanceExcel(Long companyId, Long fyId) {
-        var tb = reportService.getTrialBalance(companyId, fyId, null);
+    public byte[] exportTrialBalanceExcel(Long companyId, Long fyId, LocalDate asOfDate) {
+        var tb = reportService.getTrialBalance(companyId, fyId, asOfDate);
         try (XSSFWorkbook wb = new XSSFWorkbook(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             Sheet sheet = wb.createSheet("Trial Balance");
             Row header = sheet.createRow(0);

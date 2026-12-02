@@ -65,13 +65,24 @@ public class InventoryController {
     @PreAuthorize("hasAuthority('INVENTORY_WRITE')")
     public Product createProduct(@Valid @RequestBody CreateProductRequest req) {
         TenantContext ctx = TenantContextHolder.requireCompanyContext();
-        return inventoryService.createProduct(ctx.companyId(), ctx.financialYearId(), new InventoryService.CreateProductCommand(
+        return inventoryService.createProduct(ctx.companyId(), ctx.financialYearId(), toProductCommand(req));
+    }
+
+    @PutMapping("/products/{id}")
+    @PreAuthorize("hasAuthority('INVENTORY_WRITE')")
+    public Product updateProduct(@PathVariable Long id, @Valid @RequestBody CreateProductRequest req) {
+        TenantContext ctx = TenantContextHolder.requireCompanyContext();
+        return inventoryService.updateProduct(ctx.companyId(), id, toProductCommand(req));
+    }
+
+    private InventoryService.CreateProductCommand toProductCommand(CreateProductRequest req) {
+        return new InventoryService.CreateProductCommand(
                 req.productGroupId(), req.unitId(), req.sku(), req.barcode(), req.name(), req.description(),
                 req.hsnSac(), req.gstRate(), req.cessRate(), req.taxability(),
                 req.purchasePrice(), req.sellingPrice(), req.mrp(), req.reorderLevel(),
                 req.valuationMethod(), req.allowNegativeStock(), req.trackBatches(),
                 req.openingQty(), req.openingUnitCost(), req.warehouseId()
-        ));
+        );
     }
 
     @GetMapping("/units")

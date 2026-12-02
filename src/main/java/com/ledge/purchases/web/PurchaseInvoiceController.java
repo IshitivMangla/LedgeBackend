@@ -57,17 +57,28 @@ public class PurchaseInvoiceController {
     @PreAuthorize("hasAuthority('PURCHASE_WRITE')")
     public PurchaseInvoice create(@Valid @RequestBody CreatePurchaseRequest req) {
         TenantContext ctx = TenantContextHolder.requireCompanyContext();
+        return purchaseInvoiceService.createAndPost(toCommand(ctx, req));
+    }
+
+    @PutMapping("/{id}")
+    @PreAuthorize("hasAuthority('PURCHASE_WRITE')")
+    public PurchaseInvoice update(@PathVariable Long id, @Valid @RequestBody CreatePurchaseRequest req) {
+        TenantContext ctx = TenantContextHolder.requireCompanyContext();
+        return purchaseInvoiceService.updateAndRepost(id, toCommand(ctx, req));
+    }
+
+    private PurchaseInvoiceService.CreatePurchaseCommand toCommand(TenantContext ctx, CreatePurchaseRequest req) {
         List<PurchaseInvoiceService.ItemCommand> items = req.items().stream()
                 .map(i -> new PurchaseInvoiceService.ItemCommand(
                         i.productId(), i.quantity(), i.unitPrice(), i.discountAmount(),
                         i.batchNumber(), i.expiryDate()
                 ))
                 .toList();
-        return purchaseInvoiceService.createAndPost(new PurchaseInvoiceService.CreatePurchaseCommand(
+        return new PurchaseInvoiceService.CreatePurchaseCommand(
                 ctx.companyId(), ctx.branchId(), ctx.financialYearId(),
                 req.supplierId(), req.warehouseId(), req.supplierInvoiceNo(),
                 req.invoiceDate(), req.dueDate(), req.reverseCharge(),
                 req.itcEligible(), req.freightCharge(), req.notes(), items
-        ));
+        );
     }
 }

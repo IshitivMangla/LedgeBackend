@@ -116,12 +116,68 @@ public class PurchaseInvoiceService {
 
     @Transactional
     public PurchaseInvoice createAndPost(CreatePurchaseCommand cmd) {
+        PurchaseInvoice inv = new PurchaseInvoice();
+        inv.setInvoiceNumber("TEMP-" + System.nanoTime());
+        return saveAndPost(inv, cmd, false);
+    }
+
+    @Transactional
+    public PurchaseInvoice updateAndRepost(Long purchaseId, CreatePurchaseCommand cmd) {
+        PurchaseInvoice existing = purchaseInvoiceRepository.findByIdAndCompanyId(purchaseId, cmd.companyId())
+                .orElseThrow(() -> new BusinessException(HttpStatus.NOT_FOUND, "PURCHASE_NOT_FOUND", "Purchase invoice not found"));
+        if ("CANCELLED".equalsIgnoreCase(existing.getStatus())) {
+            throw new BusinessException("Cancelled purchase invoice cannot be edited");
+        }
+        if (existing.getPaidAmount().compareTo(BigDecimal.ZERO) > 0) {
+            throw new BusinessException("Cannot edit a purchase invoice that already has payments recorded");
+        }
+        if (existing.getVoucherId() != null) {
+            String reason = "Amended purchase invoice " + existing.getInvoiceNumber();
+            Voucher reversal = postingService.reverseVoucher(
+                    existing.getCompanyId(), existing.getVoucherId(), existing.getInvoiceDate(), reason
+            );
+            inventoryService.reverseStockMovements(
+                    existing.getCompanyId(), existing.getBranchId(), existing.getFinancialYearId(),
+                    "PURCHASE_INVOICE", String.valueOf(existing.getId()), existing.getInvoiceDate(), reason
+            );
+            for (TaxTransaction origTx : taxTransactionRepository.findByCompanyIdAndVoucherId(
+                    existing.getCompanyId(), existing.getVoucherId())) {
+                TaxTransaction contra = new TaxTransaction();
+                contra.setCompanyId(origTx.getCompanyId());
+                contra.setFinancialYearId(origTx.getFinancialYearId());
+                contra.setVoucherId(reversal.getId());
+                contra.setDirection(origTx.getDirection());
+                contra.setPartyGstin(origTx.getPartyGstin());
+                contra.setPlaceOfSupplyStateCode(origTx.getPlaceOfSupplyStateCode());
+                contra.setSupplyType(origTx.getSupplyType());
+                contra.setReverseCharge(origTx.isReverseCharge());
+                contra.setItcEligible(origTx.isItcEligible());
+                contra.setTransactionDate(existing.getInvoiceDate());
+                contra.setDocumentNumber(existing.getSupplierInvoiceNo() + "-REV");
+                contra.setTaxableValue(origTx.getTaxableValue().negate());
+                contra.setCgstAmount(origTx.getCgstAmount().negate());
+                contra.setSgstAmount(origTx.getSgstAmount().negate());
+                contra.setIgstAmount(origTx.getIgstAmount().negate());
+                contra.setCessAmount(origTx.getCessAmount().negate());
+                taxTransactionRepository.save(contra);
+            }
+        }
+        existing.getItems().clear();
+        purchaseInvoiceRepository.saveAndFlush(existing);
+        return saveAndPost(existing, cmd, true);
+    }
+
+    private PurchaseInvoice saveAndPost(PurchaseInvoice inv, CreatePurchaseCommand cmd, boolean isEdit) {
         if (cmd.items() == null || cmd.items().isEmpty()) {
             throw new BusinessException("Purchase invoice must contain at least one item");
         }
         String suppInvNo = cmd.supplierInvoiceNo().trim();
-        if (purchaseInvoiceRepository.existsByCompanyIdAndSupplierIdAndSupplierInvoiceNoIgnoreCase(
-                cmd.companyId(), cmd.supplierId(), suppInvNo)) {
+        boolean duplicate = isEdit
+                ? purchaseInvoiceRepository.existsByCompanyIdAndSupplierIdAndSupplierInvoiceNoIgnoreCaseAndIdNot(
+                        cmd.companyId(), cmd.supplierId(), suppInvNo, inv.getId())
+                : purchaseInvoiceRepository.existsByCompanyIdAndSupplierIdAndSupplierInvoiceNoIgnoreCase(
+                        cmd.companyId(), cmd.supplierId(), suppInvNo);
+        if (duplicate) {
             throw new BusinessException(
                     HttpStatus.CONFLICT,
                     "DUPLICATE_SUPPLIER_INVOICE",
@@ -147,7 +203,6 @@ public class PurchaseInvoiceService {
 
         String supplyType = gstService.determineSupplyType(supplier.getStateCode(), company.getStateCode(), false);
 
-        PurchaseInvoice inv = new PurchaseInvoice();
         inv.setCompanyId(cmd.companyId());
         inv.setBranchId(branch.getId());
         inv.setFinancialYearId(fy.getId());
@@ -228,10 +283,8 @@ public class PurchaseInvoiceService {
         inv.setCessAmount(cessTotal);
         inv.setRoundOff(roundOff);
         inv.setGrandTotal(roundedTotal);
-        inv.setInvoiceNumber("TEMP-" + System.nanoTime());
         inv = purchaseInvoiceRepository.save(inv);
 
-        // Record inventory IN per line
         for (int i = 0; i < inv.getItems().size(); i++) {
             PurchaseInvoiceItem item = inv.getItems().get(i);
             ItemCommand ic = itemCmds.get(i);
@@ -245,7 +298,6 @@ public class PurchaseInvoiceService {
             );
         }
 
-        // Build balanced double-entry accounting voucher
         List<AccountingPostingService.LineCommand> lines = new ArrayList<>();
         lines.add(new AccountingPostingService.LineCommand(
                 requireLedger(cmd.companyId(), "INVENTORY").getId(),
@@ -283,7 +335,6 @@ public class PurchaseInvoiceService {
                 ));
             }
         } else {
-            // RCM: Dr Input Credit (if eligible) and Cr Output GST Liability
             if (MoneyUtils.isPositive(cgstTotal)) {
                 lines.add(new AccountingPostingService.LineCommand(
                         requireLedger(cmd.companyId(), "CGST_INPUT").getId(),
@@ -335,16 +386,21 @@ public class PurchaseInvoiceService {
                 BillAllocation.AllocationType.NEW_REF, suppInvNo, inv.getDueDate()
         ));
 
+        String idempKey = isEdit
+                ? "PURCHASE_INV_" + inv.getId() + "_EDIT_" + System.nanoTime()
+                : "PURCHASE_INV_" + inv.getId();
         Voucher voucher = postingService.createOrPostVoucher(new AccountingPostingService.PostVoucherCommand(
                 cmd.companyId(), branch.getId(), fy.getId(), "PURCHASE", null,
                 cmd.invoiceDate(), suppInvNo, cmd.invoiceDate(),
-                "Purchase Invoice " + suppInvNo + " from " + supplier.getName(), true,
+                (isEdit ? "Amended Purchase Invoice " : "Purchase Invoice ") + suppInvNo + " from " + supplier.getName(), true,
                 "PURCHASE_INVOICE", String.valueOf(inv.getId()),
-                "PURCHASE_INV_" + inv.getId(), lines
+                idempKey, lines
         ));
 
         inv.setVoucherId(voucher.getId());
-        inv.setInvoiceNumber(voucher.getVoucherNumber());
+        if (!isEdit || inv.getInvoiceNumber().startsWith("TEMP-")) {
+            inv.setInvoiceNumber(voucher.getVoucherNumber());
+        }
         inv = purchaseInvoiceRepository.save(inv);
 
         TaxTransaction taxTx = new TaxTransaction();
@@ -366,8 +422,9 @@ public class PurchaseInvoiceService {
         taxTx.setCessAmount(cessTotal);
         taxTransactionRepository.save(taxTx);
 
-        auditService.log(cmd.companyId(), "PURCHASES", "PurchaseInvoice", inv.getId(), "CREATE",
-                "Recorded purchase #" + inv.getInvoiceNumber() + " (" + suppInvNo + ") total " + inv.getGrandTotal(),
+        auditService.log(cmd.companyId(), "PURCHASES", "PurchaseInvoice", inv.getId(),
+                isEdit ? "UPDATE" : "CREATE",
+                (isEdit ? "Updated purchase #" : "Recorded purchase #") + inv.getInvoiceNumber() + " (" + suppInvNo + ") total " + inv.getGrandTotal(),
                 null, null);
         return inv;
     }

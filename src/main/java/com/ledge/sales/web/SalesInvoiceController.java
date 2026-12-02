@@ -76,18 +76,36 @@ public class SalesInvoiceController {
     @PreAuthorize("hasAuthority('SALES_WRITE')")
     public SalesInvoice create(@Valid @RequestBody CreateInvoiceRequest req) {
         TenantContext ctx = TenantContextHolder.requireCompanyContext();
+        return salesInvoiceService.createAndPost(toCommand(ctx, req));
+    }
+
+    @PutMapping("/{id}")
+    @PreAuthorize("hasAuthority('SALES_WRITE')")
+    public SalesInvoice update(@PathVariable Long id, @Valid @RequestBody CreateInvoiceRequest req) {
+        TenantContext ctx = TenantContextHolder.requireCompanyContext();
+        return salesInvoiceService.updateAndRepost(id, toCommand(ctx, req));
+    }
+
+    @PostMapping("/{id}/cancel")
+    @PreAuthorize("hasAuthority('SALES_WRITE')")
+    public SalesInvoice cancel(@PathVariable Long id) {
+        Long cid = TenantContextHolder.requireCompanyContext().companyId();
+        return salesInvoiceService.cancelInvoice(cid, id);
+    }
+
+    private SalesInvoiceService.CreateSalesInvoiceCommand toCommand(TenantContext ctx, CreateInvoiceRequest req) {
         List<SalesInvoiceService.ItemCommand> items = req.items().stream()
                 .map(i -> new SalesInvoiceService.ItemCommand(
                         i.productId(), i.quantity(), i.unitPrice(), i.discountAmount(), i.description()
                 ))
                 .toList();
-        return salesInvoiceService.createAndPost(new SalesInvoiceService.CreateSalesInvoiceCommand(
+        return new SalesInvoiceService.CreateSalesInvoiceCommand(
                 ctx.companyId(), ctx.branchId(), ctx.financialYearId(),
                 req.customerId(), req.warehouseId(), req.documentType(),
                 req.invoiceDate(), req.dueDate(), req.placeOfSupplyStateCode(),
                 req.reverseCharge(), req.freightCharge(), req.packingCharge(),
                 req.notes(), items
-        ));
+        );
     }
 
     @GetMapping("/{id}/pdf")
