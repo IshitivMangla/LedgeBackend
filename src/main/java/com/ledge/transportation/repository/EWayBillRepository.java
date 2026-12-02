@@ -10,4 +10,5 @@ public interface EWayBillRepository extends JpaRepository<EWayBill, Long> {
     List<EWayBill> findByCompanyIdOrderByUpdatedAtDesc(Long companyId);
     Optional<EWayBill> findByCompanyIdAndShipmentId(Long companyId, Long shipmentId);
     Optional<EWayBill> findByIdAndCompanyId(Long id, Long companyId);
+    long countByCompanyIdAndEwayBillRequiredTrueAndStatus(Long companyId, EWayBill.Status status);
 }

@@ -132,6 +132,15 @@ public class GstService {
         );
     }
 
+    @Transactional(readOnly = true)
+    public BigDecimal getNetPayableForDashboard(Long companyId, Long fyId) {
+        TaxTransactionRepository.GstPayableTotals totals = taxTransactionRepository.summarizePayables(companyId, fyId);
+        if (totals == null) return MoneyUtils.ZERO;
+        return MoneyUtils.scale(totals.getCgstPayable()).max(MoneyUtils.ZERO)
+                .add(MoneyUtils.scale(totals.getSgstPayable()).max(MoneyUtils.ZERO))
+                .add(MoneyUtils.scale(totals.getIgstPayable()).max(MoneyUtils.ZERO));
+    }
+
     @Transactional
     public EInvoiceRecord submitEInvoice(Long companyId, Long salesInvoiceId, String invoiceNumber, String buyerGstin) {
         if (buyerGstin == null || buyerGstin.isBlank()) {

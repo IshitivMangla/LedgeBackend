@@ -402,8 +402,8 @@ public class OperationsService {
     @Transactional(readOnly = true)
     public DashboardSummary getDashboard(Long companyId, Long fyId) {
         FinancialYear fy = resolveFy(companyId, fyId);
-        var pnl = reportService.getProfitAndLoss(companyId, fy.getId(), fy.getStartDate(), fy.getEndDate());
         var tb = reportService.getTrialBalance(companyId, fy.getId(), fy.getEndDate());
+        var pnl = reportService.getProfitAndLoss(tb, fy.getStartDate(), fy.getEndDate());
         BigDecimal cashBank = tb.rows().stream()
                 .filter(r -> r.groupName().toLowerCase().contains("cash") || r.groupName().toLowerCase().contains("bank"))
                 .map(r -> r.closingDebit().subtract(r.closingCredit()))
@@ -414,8 +414,7 @@ public class OperationsService {
                 .reduce(MoneyUtils.ZERO, BigDecimal::add);
         long lowStock = stock.stream().filter(InventoryService.StockSummaryRow::lowStock).count();
 
-        var gst = gstService.getGstSummary(companyId, fy.getId(), null, null);
-        BigDecimal netGst = gst.netPayableCgst().add(gst.netPayableSgst()).add(gst.netPayableIgst());
+        BigDecimal netGst = gstService.getNetPayableForDashboard(companyId, fy.getId());
 
         var transport = transportationService.getSummary(companyId);
 

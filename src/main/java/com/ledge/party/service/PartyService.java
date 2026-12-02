@@ -260,12 +260,18 @@ public class PartyService {
 
     @Transactional(readOnly = true)
     public List<PartyOutstandingView> getCustomerOutstanding(Long companyId, Long fyId) {
-        return customerRepository.findByCompanyIdAndActiveTrueOrderByNameAsc(companyId).stream()
+        var parties = customerRepository.findByCompanyIdAndActiveTrueOrderByNameAsc(companyId);
+        if (parties.isEmpty()) return List.of();
+        var balances = financialReportService.getClosingBalances(companyId, fyId);
+        return parties.stream()
                 .map(c -> {
-                    var stmt = financialReportService.getLedgerStatement(companyId, fyId, c.getLedgerId(), null, null);
+                    BigDecimal balance = balances.get(c.getLedgerId());
+                    if (balance == null) {
+                        throw new BusinessException(HttpStatus.NOT_FOUND, "LEDGER_NOT_FOUND", "Ledger not found");
+                    }
                     return new PartyOutstandingView(
                             c.getId(), c.getCode(), c.getName(), c.getGstin(),
-                            c.getLedgerId(), stmt.closingBalance(), stmt.closingType(),
+                            c.getLedgerId(), balance.abs(), balance.signum() < 0 ? "CR" : "DR",
                             c.getStateName(), c.getStateCode(), c.getMobile(), c.getEmail(),
                             c.getBillingAddress(), c.getShippingAddress(), c.getBusinessName(),
                             c.getContactPerson(), c.getPan(), c.getCreditLimit(), c.getCreditDays(),
@@ -277,12 +283,18 @@ public class PartyService {
 
     @Transactional(readOnly = true)
     public List<PartyOutstandingView> getSupplierOutstanding(Long companyId, Long fyId) {
-        return supplierRepository.findByCompanyIdAndActiveTrueOrderByNameAsc(companyId).stream()
+        var parties = supplierRepository.findByCompanyIdAndActiveTrueOrderByNameAsc(companyId);
+        if (parties.isEmpty()) return List.of();
+        var balances = financialReportService.getClosingBalances(companyId, fyId);
+        return parties.stream()
                 .map(s -> {
-                    var stmt = financialReportService.getLedgerStatement(companyId, fyId, s.getLedgerId(), null, null);
+                    BigDecimal balance = balances.get(s.getLedgerId());
+                    if (balance == null) {
+                        throw new BusinessException(HttpStatus.NOT_FOUND, "LEDGER_NOT_FOUND", "Ledger not found");
+                    }
                     return new PartyOutstandingView(
                             s.getId(), s.getCode(), s.getName(), s.getGstin(),
-                            s.getLedgerId(), stmt.closingBalance(), stmt.closingType(),
+                            s.getLedgerId(), balance.abs(), balance.signum() < 0 ? "CR" : "DR",
                             s.getStateName(), s.getStateCode(), s.getMobile(), s.getEmail(),
                             s.getBillingAddress(), null, null,
                             s.getContactPerson(), s.getPan(), null, s.getCreditDays(),

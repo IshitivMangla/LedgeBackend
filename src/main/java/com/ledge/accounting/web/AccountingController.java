@@ -59,7 +59,9 @@ public class AccountingController {
             String alias,
             String description,
             BigDecimal creditLimit,
-            Integer creditDays
+            Integer creditDays,
+            BigDecimal openingBalance,
+            Ledger.DrCr openingType
     ) {}
 
     public record VoucherLineRequest(
@@ -124,7 +126,8 @@ public class AccountingController {
     public Ledger updateLedger(@PathVariable Long id, @Valid @RequestBody UpdateLedgerRequest req) {
         Long companyId = TenantContextHolder.requireCompanyContext().companyId();
         return coaService.updateLedger(
-                companyId, id, req.name(), req.alias(), req.description(), req.creditLimit(), req.creditDays()
+                companyId, id, req.name(), req.alias(), req.description(), req.creditLimit(), req.creditDays(),
+                req.openingBalance(), req.openingType()
         );
     }
 

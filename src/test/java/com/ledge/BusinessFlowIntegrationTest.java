@@ -268,6 +268,21 @@ class BusinessFlowIntegrationTest {
                                 """.formatted(bankId, customerLedgerId, saleId, txDate)))
                 .andExpect(status().isOk());
 
+        for (String parties : java.util.List.of("customers", "suppliers")) {
+            var outstanding = mockMvc.perform(get("/api/v1/parties/" + parties + "/outstanding")
+                            .header("Authorization", "Bearer " + token)
+                            .header("X-Company-Id", companyId))
+                    .andExpect(status().isOk()).andReturn();
+            JsonNode row = objectMapper.readTree(outstanding.getResponse().getContentAsString()).get(0);
+            var statement = mockMvc.perform(get("/api/v1/accounting/reports/ledgers/" + row.get("ledgerId").asLong() + "/statement")
+                            .header("Authorization", "Bearer " + token)
+                            .header("X-Company-Id", companyId))
+                    .andExpect(status().isOk()).andReturn();
+            JsonNode ledger = objectMapper.readTree(statement.getResponse().getContentAsString());
+            assertThat(row.get("balance").decimalValue()).isEqualByComparingTo(ledger.get("closingBalance").decimalValue());
+            assertThat(row.get("drCr").asText()).isEqualTo(ledger.get("closingType").asText());
+        }
+
         // Import statement twice -> second import skips duplicate
         String stmtBody = """
                 {

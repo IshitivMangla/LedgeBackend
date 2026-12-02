@@ -543,25 +543,24 @@ public class TransportationService {
 
     @Transactional(readOnly = true)
     public TransportReportSummary getSummary(Long companyId) {
-        List<Shipment> shipments = shipmentRepository.findByCompanyIdOrderByShipmentDateDescIdDesc(companyId);
-        long inTransit = shipments.stream()
-                .filter(s -> s.getStatus() == Shipment.Status.DISPATCHED
-                        || s.getStatus() == Shipment.Status.IN_TRANSIT
-                        || s.getStatus() == Shipment.Status.OUT_FOR_DELIVERY
-                        || s.getStatus() == Shipment.Status.VEHICLE_CHANGED)
-                .count();
-        long delivered = shipments.stream()
-                .filter(s -> s.getStatus() == Shipment.Status.DELIVERED
-                        || s.getStatus() == Shipment.Status.PARTIALLY_DELIVERED)
-                .count();
-        long pendingEwb = eWayBillRepository.findByCompanyIdOrderByUpdatedAtDesc(companyId).stream()
-                .filter(e -> e.isEwayBillRequired() && e.getStatus() == EWayBill.Status.PENDING_SUBMISSION)
-                .count();
-        BigDecimal freightTotal = freightChargeRepository.findByCompanyIdOrderByCreatedAtDesc(companyId).stream()
-                .map(FreightCharge::getTotalFreight)
-                .reduce(MoneyUtils.ZERO, BigDecimal::add);
+        long totalShipments = shipmentRepository.countByCompanyId(companyId);
+        long inTransit = shipmentRepository.countByCompanyIdAndStatusIn(companyId, List.of(
+                Shipment.Status.DISPATCHED,
+                Shipment.Status.IN_TRANSIT,
+                Shipment.Status.OUT_FOR_DELIVERY,
+                Shipment.Status.VEHICLE_CHANGED
+        ));
+        long delivered = shipmentRepository.countByCompanyIdAndStatusIn(companyId, List.of(
+                Shipment.Status.DELIVERED,
+                Shipment.Status.PARTIALLY_DELIVERED
+        ));
+        long pendingEwb = eWayBillRepository.countByCompanyIdAndEwayBillRequiredTrueAndStatus(
+                companyId, EWayBill.Status.PENDING_SUBMISSION
+        );
+        BigDecimal freightTotal = freightChargeRepository.sumTotalFreightByCompany(companyId);
 
-        return new TransportReportSummary(shipments.size(), inTransit, delivered, pendingEwb, freightTotal);
+        return new TransportReportSummary(totalShipments, inTransit, delivered, pendingEwb,
+                freightTotal != null ? freightTotal : MoneyUtils.ZERO);
     }
 
     private FinancialYear resolveFy(Long companyId, Long fyId) {

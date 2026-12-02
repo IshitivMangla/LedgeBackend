@@ -44,6 +44,7 @@ public class FinancialReportService {
             String ledgerName,
             String groupName,
             AccountGroup.Nature nature,
+            boolean affectsGrossProfit,
             BigDecimal openingDebit,
             BigDecimal openingCredit,
             BigDecimal periodDebit,
@@ -118,16 +119,15 @@ public class FinancialReportService {
         FinancialYear fy = resolveFy(companyId, fyId);
         LocalDate effectiveDate = asOfDate != null ? asOfDate : fy.getEndDate();
         List<Ledger> ledgers = ledgerRepository.findByCompanyIdAndActiveTrueOrderByNameAsc(companyId);
-        List<VoucherLine> lines = voucherLineRepository.findPostedLinesUpToDate(
+        List<VoucherLineRepository.PostedLedgerTotals> totals = voucherLineRepository.summarizePostedLinesUpToDate(
                 companyId, fy.getId(), EFFECTIVE_STATUSES, effectiveDate
         );
 
         Map<Long, BigDecimal> periodDebitMap = new HashMap<>();
         Map<Long, BigDecimal> periodCreditMap = new HashMap<>();
-        for (VoucherLine vl : lines) {
-            Long lid = vl.getLedger().getId();
-            periodDebitMap.merge(lid, vl.getDebitAmount(), BigDecimal::add);
-            periodCreditMap.merge(lid, vl.getCreditAmount(), BigDecimal::add);
+        for (VoucherLineRepository.PostedLedgerTotals total : totals) {
+            periodDebitMap.put(total.getLedgerId(), total.getDebitTotal());
+            periodCreditMap.put(total.getLedgerId(), total.getCreditTotal());
         }
 
         List<TrialBalanceRow> rows = new ArrayList<>();
@@ -155,7 +155,7 @@ public class FinancialReportService {
 
             rows.add(new TrialBalanceRow(
                     l.getId(), l.getCode(), l.getName(), l.getAccountGroup().getName(),
-                    l.getAccountGroup().getNature(),
+                    l.getAccountGroup().getNature(), l.getAccountGroup().isAffectsGrossProfit(),
                     opDr, opCr, perDr, perCr, clDr, clCr
             ));
 
@@ -179,9 +179,10 @@ public class FinancialReportService {
         LocalDate start = fromDate != null ? fromDate : fy.getStartDate();
         LocalDate end = toDate != null ? toDate : fy.getEndDate();
         TrialBalanceReport tb = getTrialBalance(companyId, fy.getId(), end);
-        Map<Long, Ledger> ledgerById = new HashMap<>();
-        ledgerRepository.findByCompanyIdAndActiveTrueOrderByNameAsc(companyId)
-                .forEach(l -> ledgerById.put(l.getId(), l));
+        return getProfitAndLoss(tb, start, end);
+    }
+
+    public ProfitAndLossReport getProfitAndLoss(TrialBalanceReport tb, LocalDate fromDate, LocalDate toDate) {
 
         List<StatementLineItem> directInc = new ArrayList<>();
         List<StatementLineItem> directExp = new ArrayList<>();
@@ -194,16 +195,11 @@ public class FinancialReportService {
         BigDecimal totIndExp = MoneyUtils.ZERO;
 
         for (TrialBalanceRow row : tb.rows()) {
-            Ledger ledger = ledgerById.get(row.ledgerId());
-            if (ledger == null) {
-                continue;
-            }
-            boolean isDirect = ledger.getAccountGroup().isAffectsGrossProfit();
             if (row.nature() == AccountGroup.Nature.INCOME) {
                 BigDecimal creditNet = row.closingCredit().subtract(row.closingDebit());
                 if (creditNet.compareTo(BigDecimal.ZERO) == 0) continue;
                 StatementLineItem item = new StatementLineItem(row.ledgerName(), row.groupName(), creditNet);
-                if (isDirect) {
+                if (row.affectsGrossProfit()) {
                     directInc.add(item);
                     totDirInc = totDirInc.add(creditNet);
                 } else {
@@ -214,7 +210,7 @@ public class FinancialReportService {
                 BigDecimal debitNet = row.closingDebit().subtract(row.closingCredit());
                 if (debitNet.compareTo(BigDecimal.ZERO) == 0) continue;
                 StatementLineItem item = new StatementLineItem(row.ledgerName(), row.groupName(), debitNet);
-                if (isDirect) {
+                if (row.affectsGrossProfit()) {
                     directExp.add(item);
                     totDirExp = totDirExp.add(debitNet);
                 } else {
@@ -227,7 +223,7 @@ public class FinancialReportService {
         BigDecimal grossProfit = totDirInc.subtract(totDirExp);
         BigDecimal netProfit = grossProfit.add(totIndInc).subtract(totIndExp);
         return new ProfitAndLossReport(
-                start, end, directInc, directExp, totDirInc, totDirExp, grossProfit,
+                fromDate, toDate, directInc, directExp, totDirInc, totDirExp, grossProfit,
                 indirectInc, indirectExp, totIndInc, totIndExp, netProfit
         );
     }
@@ -237,7 +233,7 @@ public class FinancialReportService {
         FinancialYear fy = resolveFy(companyId, fyId);
         LocalDate effectiveDate = asOfDate != null ? asOfDate : fy.getEndDate();
         TrialBalanceReport tb = getTrialBalance(companyId, fy.getId(), effectiveDate);
-        ProfitAndLossReport pnl = getProfitAndLoss(companyId, fy.getId(), fy.getStartDate(), effectiveDate);
+        ProfitAndLossReport pnl = getProfitAndLoss(tb, fy.getStartDate(), effectiveDate);
 
         List<StatementLineItem> liabilities = new ArrayList<>();
         List<StatementLineItem> assets = new ArrayList<>();
@@ -293,31 +289,33 @@ public class FinancialReportService {
                 : MoneyUtils.scale(ledger.getOpeningBalance()).negate();
 
         if (start.isAfter(fy.getStartDate())) {
-            List<VoucherLine> prior = voucherLineRepository.findLedgerLinesInPeriod(
+            VoucherLineRepository.LedgerPeriodTotals prior = voucherLineRepository.summarizeLedgerActivity(
                     companyId, fy.getId(), ledgerId, EFFECTIVE_STATUSES, fy.getStartDate(), start.minusDays(1)
             );
-            for (VoucherLine vl : prior) {
-                runningSigned = runningSigned.add(vl.getDebitAmount()).subtract(vl.getCreditAmount());
+            if (prior != null) {
+                runningSigned = runningSigned
+                        .add(MoneyUtils.scale(prior.getDebitTotal()))
+                        .subtract(MoneyUtils.scale(prior.getCreditTotal()));
             }
         }
 
         BigDecimal periodOpening = runningSigned.abs();
         String openingType = runningSigned.compareTo(BigDecimal.ZERO) >= 0 ? "DR" : "CR";
 
-        List<VoucherLine> periodLines = voucherLineRepository.findLedgerLinesInPeriod(
+        List<VoucherLineRepository.LedgerActivityRow> periodLines = voucherLineRepository.findLedgerActivity(
                 companyId, fy.getId(), ledgerId, EFFECTIVE_STATUSES, start, end
         );
         List<LedgerStatementEntry> entries = new ArrayList<>();
-        for (VoucherLine vl : periodLines) {
-            runningSigned = runningSigned.add(vl.getDebitAmount()).subtract(vl.getCreditAmount());
+        for (VoucherLineRepository.LedgerActivityRow line : periodLines) {
+            runningSigned = runningSigned.add(line.getDebitAmount()).subtract(line.getCreditAmount());
             entries.add(new LedgerStatementEntry(
-                    vl.getVoucher().getId(),
-                    vl.getVoucher().getVoucherNumber(),
-                    vl.getVoucher().getVoucherType().getName(),
-                    vl.getVoucher().getVoucherDate(),
-                    vl.getNarration() != null ? vl.getNarration() : vl.getVoucher().getNarration(),
-                    vl.getDebitAmount(),
-                    vl.getCreditAmount(),
+                    line.getVoucherId(),
+                    line.getVoucherNumber(),
+                    line.getVoucherTypeName(),
+                    line.getVoucherDate(),
+                    line.getLineNarration() != null ? line.getLineNarration() : line.getVoucherNarration(),
+                    line.getDebitAmount(),
+                    line.getCreditAmount(),
                     runningSigned.abs(),
                     runningSigned.compareTo(BigDecimal.ZERO) >= 0 ? "DR" : "CR"
             ));
@@ -343,6 +341,16 @@ public class FinancialReportService {
                 .findByCompanyIdAndFinancialYearIdAndVoucherDateBetweenAndStatusOrderByVoucherDateAscIdAsc(
                         companyId, fy.getId(), start, end, Voucher.Status.POSTED
                 );
+    }
+
+    @Transactional(readOnly = true)
+    public Map<Long, BigDecimal> getClosingBalances(Long companyId, Long fyId) {
+        FinancialYear fy = resolveFy(companyId, fyId);
+        Map<Long, BigDecimal> balances = new HashMap<>();
+        for (var row : ledgerRepository.closingBalances(companyId, fy.getId(), fy.getStartDate(), fy.getEndDate())) {
+            balances.put(row.getLedgerId(), row.getSignedBalance());
+        }
+        return balances;
     }
 
     private FinancialYear resolveFy(Long companyId, Long fyId) {

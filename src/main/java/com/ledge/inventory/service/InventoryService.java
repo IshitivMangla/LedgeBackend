@@ -19,7 +19,9 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 @Service
 public class InventoryService {
@@ -461,17 +463,14 @@ public class InventoryService {
     @Transactional(readOnly = true)
     public List<StockSummaryRow> getStockSummary(Long companyId) {
         List<Product> products = productRepository.findByCompanyIdAndActiveTrueOrderByNameAsc(companyId);
-        List<Warehouse> warehouses = warehouseRepository.findByCompanyIdAndActiveTrueOrderByIsDefaultDescNameAsc(companyId);
+        Map<Long, StockMovementRepository.ProductStockTotal> totalsByProduct = new HashMap<>();
+        stockMovementRepository.summarizeStockByProduct(companyId)
+                .forEach(total -> totalsByProduct.put(total.getProductId(), total));
 
         return products.stream().map(p -> {
-            BigDecimal totalQty = BigDecimal.ZERO;
-            BigDecimal totalVal = MoneyUtils.ZERO;
-            for (Warehouse wh : warehouses) {
-                BigDecimal q = stockMovementRepository.getAvailableQty(companyId, p.getId(), wh.getId());
-                BigDecimal v = stockMovementRepository.getAvailableValue(companyId, p.getId(), wh.getId());
-                totalQty = totalQty.add(q);
-                totalVal = totalVal.add(v);
-            }
+            StockMovementRepository.ProductStockTotal stock = totalsByProduct.get(p.getId());
+            BigDecimal totalQty = stock != null ? stock.getAvailableQuantity() : BigDecimal.ZERO;
+            BigDecimal totalVal = stock != null ? stock.getAvailableValue() : MoneyUtils.ZERO;
             boolean low = p.getReorderLevel() != null && totalQty.compareTo(p.getReorderLevel()) <= 0;
             return new StockSummaryRow(
                     p.getId(),

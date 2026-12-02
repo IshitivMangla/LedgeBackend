@@ -73,16 +73,8 @@ public class ChartOfAccountsService {
 
     @Transactional(readOnly = true)
     public List<Ledger> listLedgers(Long companyId, String search) {
-        List<Ledger> all = ledgerRepository.findByCompanyIdAndActiveTrueOrderByNameAsc(companyId);
-        if (search == null || search.isBlank()) {
-            return all;
-        }
-        String needle = search.trim().toLowerCase();
-        return all.stream()
-                .filter(l -> l.getName().toLowerCase().contains(needle)
-                        || l.getCode().toLowerCase().contains(needle)
-                        || (l.getAlias() != null && l.getAlias().toLowerCase().contains(needle)))
-                .toList();
+        String normalizedSearch = search == null || search.isBlank() ? null : search.trim();
+        return ledgerRepository.searchActiveByCompany(companyId, normalizedSearch);
     }
 
     @Transactional
@@ -122,6 +114,15 @@ public class ChartOfAccountsService {
             Long companyId, Long ledgerId, String name, String alias,
             String description, BigDecimal creditLimit, Integer creditDays
     ) {
+        return updateLedger(companyId, ledgerId, name, alias, description, creditLimit, creditDays, null, null);
+    }
+
+    @Transactional
+    public Ledger updateLedger(
+            Long companyId, Long ledgerId, String name, String alias,
+            String description, BigDecimal creditLimit, Integer creditDays,
+            BigDecimal openingBalance, Ledger.DrCr openingType
+    ) {
         Ledger ledger = ledgerRepository.findByIdAndCompanyId(ledgerId, companyId)
                 .orElseThrow(() -> new BusinessException(HttpStatus.NOT_FOUND, "LEDGER_NOT_FOUND", "Ledger not found"));
         ledger.setName(name.trim());
@@ -129,6 +130,15 @@ public class ChartOfAccountsService {
         ledger.setDescription(description);
         ledger.setCreditLimit(creditLimit != null ? MoneyUtils.scale(creditLimit) : null);
         ledger.setCreditDays(creditDays);
+        boolean openingBalanceChanged = (openingBalance != null
+                && ledger.getOpeningBalance().compareTo(MoneyUtils.scale(openingBalance)) != 0)
+                || (openingType != null && ledger.getOpeningType() != openingType);
+        if (openingBalanceChanged && voucherLineRepository.existsByCompanyIdAndLedgerId(companyId, ledgerId)) {
+            throw new BusinessException(HttpStatus.CONFLICT, "OPENING_BALANCE_LOCKED",
+                    "Opening balance cannot be changed after transactions have been recorded.");
+        }
+        if (openingBalance != null) ledger.setOpeningBalance(MoneyUtils.scale(openingBalance));
+        if (openingType != null) ledger.setOpeningType(openingType);
         ledger = ledgerRepository.save(ledger);
         auditService.log(companyId, "ACCOUNTING", "Ledger", ledgerId, "UPDATE",
                 "Updated ledger " + ledger.getName(), null, ledger);
